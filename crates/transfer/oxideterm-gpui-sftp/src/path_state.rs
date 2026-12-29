@@ -753,6 +753,18 @@ impl SftpWorkspaceEntity {
         }
     }
 
+    pub(crate) fn can_navigate_up(&self, pane: SftpPane) -> bool {
+        // The empty remote path still awaits the server's login directory.
+        // Treating it as "/" would replace a pending home or project request.
+        match pane {
+            SftpPane::Remote => !self.remote_path.trim_end_matches('/').is_empty(),
+            SftpPane::Local if self.pair_primary_remote_id.is_some() => {
+                !self.local_path.trim_end_matches('/').is_empty()
+            }
+            SftpPane::Local => oxideterm_local_files::local_parent_path(&self.local_path).is_some(),
+        }
+    }
+
     pub fn navigation_target(&self, pane: SftpPane, target: &str) -> String {
         match (pane, target) {
             (SftpPane::Local, "~") if self.pair_primary_remote_id.is_some() => {

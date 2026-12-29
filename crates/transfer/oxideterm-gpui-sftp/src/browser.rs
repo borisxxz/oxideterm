@@ -425,6 +425,10 @@ impl SftpBrowserView {
     }
 
     fn navigate_path(&self, pane: SftpPane, target: &str, cx: &mut App) {
+        // Blank-area double clicks can also request the parent outside the toolbar.
+        if target == ".." && !self.sftp_view().read(cx).can_navigate_up(pane) {
+            return;
+        }
         let load = self.sftp_view().update(cx, |state, cx| {
             let path = state.navigation_target(pane, target);
             if target == "~" {
@@ -1116,6 +1120,68 @@ mod tests {
             selectable: Rc::new(|_, _, text, _| div().child(text).into_any_element()),
             dispatch: Rc::new(|_, _, _| {}),
         }
+    }
+
+    #[gpui::test]
+    fn sidebar_up_preserves_pending_login_and_root_selection(cx: &mut gpui::TestAppContext) {
+        let source = cx.new(SftpWorkspaceEntity::new);
+        let bookmarks = cx.new(|_| SftpBookmarks::new(PathBuf::from("/tmp/sftp-bookmarks.json")));
+        let node = NodeId::new("test");
+        source.update(cx, |state, _| {
+            state.current_surface_id = Some(SftpSurfaceId::Sidebar);
+            state.current_remote_id = Some(SftpRemoteId::Node(node.clone()));
+            state.apply_remote_path(String::new());
+        });
+        let loads = Rc::new(std::cell::Cell::new(0));
+        let requests = loads.clone();
+        let mut frame = cx.update(|cx| browser_frame(bookmarks, cx));
+        frame.sidebar = true;
+        frame.active_sftp_tab = false;
+        frame.sidebar_target = Some(node);
+        frame.dispatch = Rc::new(move |request, _, _| {
+            if matches!(request, SftpBrowserRequest::LoadRemote) {
+                requests.set(requests.get() + 1);
+            }
+        });
+        let (_, cx) = cx.add_window_view(|_, cx| SftpBrowserView::new(&source, frame, cx));
+        cx.simulate_resize(gpui::size(px(248.), px(360.)));
+        let up = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let path = cx.debug_bounds("sftp-sidebar-path-input").unwrap();
+            cx.simulate_click(
+                gpui::point(path.left() - px(SFTP_TOOL_BUTTON / 2.), path.center().y),
+                Default::default(),
+            );
+        };
+        up(cx);
+        source.read_with(cx, |state, _| assert_eq!(state.remote_path, ""));
+        assert_eq!(loads.get(), 0);
+        source.update(cx, |state, cx| {
+            state.apply_remote_path("/中 a'b".into());
+            cx.notify();
+        });
+        up(cx);
+        assert_eq!(loads.get(), 1);
+        source.update(cx, |state, cx| {
+            assert_eq!(state.remote_path, "/");
+            state.replace_pane_files(
+                SftpPane::Remote,
+                vec![sftp_file_entry(
+                    "dir".into(),
+                    "/dir".into(),
+                    SftpFileType::Directory,
+                    0,
+                    None,
+                )],
+            );
+            state.select_file(SftpPane::Remote, "dir".into(), Default::default());
+            cx.notify();
+        });
+        up(cx);
+        assert_eq!(loads.get(), 1);
+        source.read_with(cx, |state, _| {
+            assert_eq!(state.selected_names(SftpPane::Remote), ["dir"]);
+        });
     }
 
     #[gpui::test]

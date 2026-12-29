@@ -588,6 +588,7 @@ impl SftpBrowserView {
         &self,
         icon: LucideIcon,
         title: String,
+        disabled: bool,
         listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
         workspace: gpui::Entity<Self>,
     ) -> AnyElement {
@@ -596,7 +597,10 @@ impl SftpBrowserView {
             icon,
             ui.size(SFTP_ICON_SM),
             rgb(self.tokens.ui.text),
-            IconButtonOptions::opaque_toolbar(ui.size(SFTP_TOOL_BUTTON), ButtonRadius::Md),
+            IconButtonOptions {
+                disabled,
+                ..IconButtonOptions::opaque_toolbar(ui.size(SFTP_TOOL_BUTTON), ButtonRadius::Md)
+            },
             title,
             "sftp-icon-button",
             true,
@@ -616,6 +620,7 @@ impl SftpBrowserView {
         self.render_sftp_icon_button(
             icon,
             self.i18n.t(label_key),
+            target == ".." && !self.sftp_view().read(cx).can_navigate_up(pane),
             cx.listener(move |this, _event, _window, cx| {
                 this.navigate_path(pane, target, cx);
                 cx.stop_propagation();
@@ -776,6 +781,7 @@ impl SftpBrowserView {
         self.render_sftp_icon_button(
             LucideIcon::RefreshCw,
             self.i18n.t("sftp.toolbar.refresh"),
+            false,
             cx.listener(move |this, _event, _window, cx| {
                 match pane {
                     SftpPane::Local => {

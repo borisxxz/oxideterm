@@ -44,6 +44,7 @@ impl SftpBrowserView {
                 .child(self.render_sftp_icon_button(
                     LucideIcon::X,
                     self.i18n.t("sftp.preview.close"),
+                    false,
                     cx.listener(|this, _event, _window, cx| {
                         this.send(
                             SftpBrowserRequest::CloseSidebar(this.sidebar_open.clone()),
@@ -127,6 +128,7 @@ impl SftpBrowserView {
                             .child(self.render_sftp_icon_button(
                                 LucideIcon::ExternalLink,
                                 self.i18n.t("sftp.sidebar.open_tab"),
+                                false,
                                 cx.listener(move |this, _event, _window, cx| {
                                     let current_path =
                                         this.sftp_view().read(cx).remote_path.clone();
@@ -147,6 +149,7 @@ impl SftpBrowserView {
                             .child(self.render_sftp_icon_button(
                                 LucideIcon::X,
                                 self.i18n.t("sftp.preview.close"),
+                                false,
                                 cx.listener(move |this, _event, _window, cx| {
                                     this.send(
                                         SftpBrowserRequest::CloseSidebar(Some(
@@ -267,6 +270,7 @@ impl SftpBrowserView {
         let focused = focused_input == Some(SftpInput::RemotePath);
         let mut path_bar = div()
             .id("sftp-sidebar-path-input")
+            .debug_selector(|| "sftp-sidebar-path-input".into())
             .flex_1()
             .min_w(px(0.0))
             .h(px(ui.size(24.0)))
