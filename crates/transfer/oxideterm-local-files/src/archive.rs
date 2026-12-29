@@ -28,6 +28,14 @@ pub fn can_extract_archive(file_name: &str) -> bool {
         .any(|ext| lower.ends_with(&format!(".{ext}")))
 }
 
+/// Creates a ZIP or replaces a writable regular file at `archive_path`.
+///
+/// A symlink at the destination is rejected, even if it points to a writable
+/// file. Publishing by rename would replace the link instead of its target.
+///
+/// Callers must serialize explicit replacements of the same destination.
+/// A concurrent write between the final metadata check and the rename may
+/// be overwritten without an error.
 #[cfg(not(target_family = "wasm"))]
 pub fn compress_local_files(
     files: &[String],
@@ -78,6 +86,8 @@ pub(super) fn compress_archive(
     progress: &mut impl FnMut(&Path, ArchiveEntryOutcome),
 ) -> Result<(), String> {
     use std::io::ErrorKind;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
 
     // Check before creating the parent: a missing input could become the
     // output directory, and a recursive walk must never include the staged ZIP.
@@ -109,9 +119,9 @@ pub(super) fn compress_archive(
         .map_err(|error| format!("Failed to create directory: {error}"))?;
     #[cfg(unix)]
     let staged = {
-        use std::os::unix::fs::PermissionsExt;
-        // Apply umask and directory defaults without widening an existing file's mode.
-        let mode = previous.map_or(0o666, |meta| meta.permissions().mode() & 0o666);
+        // New archives inherit normal creation defaults. Keep replacements
+        // private until the complete ZIP is ready.
+        let mode = previous.map_or(0o666, |meta| meta.permissions().mode() & 0o600);
         tempfile::Builder::new()
             .permissions(std::fs::Permissions::from_mode(mode))
             .tempfile_in(parent)
@@ -121,6 +131,18 @@ pub(super) fn compress_archive(
     let mut temp = report_failure(staged, archive_path, progress)
         .map_err(|error| format!("Failed to create archive: {error}"))?;
     write_archive(&inputs, temp.as_file_mut(), archive_path, progress)?;
+    #[cfg(unix)]
+    if let Some(meta) = previous {
+        // Creation applies umask. Restore the existing read/write bits on the
+        // open file without carrying over executable or special mode bits.
+        let permissions = std::fs::Permissions::from_mode(meta.permissions().mode() & 0o666);
+        report_failure(
+            temp.as_file().set_permissions(permissions),
+            archive_path,
+            progress,
+        )
+        .map_err(|error| format!("Failed to finalize archive: {error}"))?;
+    }
     report_failure(temp.as_file().sync_all(), archive_path, progress)
         .map_err(|error| format!("Failed to finalize archive: {error}"))?;
     let published = if let Some(previous) = previous {
@@ -562,6 +584,59 @@ mod tests {
         assert_eq!(std::fs::read(&moved).unwrap(), b"other writer");
         assert_eq!(std::fs::read(&archive).unwrap(), b"replacement");
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 4);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn compression_preserves_only_existing_read_write_bits() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source.txt");
+        let archive = root.path().join("out.zip");
+        std::fs::write(&source, b"test").unwrap();
+        std::fs::write(&archive, b"previous").unwrap();
+        let inputs = [source.to_string_lossy().into_owned()];
+        for (before, after) in [(0o664, 0o664), (0o600, 0o600), (0o775, 0o664)] {
+            std::fs::set_permissions(&archive, std::fs::Permissions::from_mode(before)).unwrap();
+            compress_local_files(&inputs, &archive.to_string_lossy(), &mut |_, _| {}).unwrap();
+            assert_eq!(
+                archive.metadata().unwrap().permissions().mode() & 0o7777,
+                after,
+                "previous mode {before:o}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn compression_rejects_symlink_destinations() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source.txt");
+        let target = root.path().join("existing.zip");
+        let link = root.path().join("out.zip");
+        std::fs::write(&source, b"test").unwrap();
+        std::fs::write(&target, b"previous").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let inputs = [source.to_string_lossy().into_owned()];
+        for dangling in [false, true] {
+            if dangling {
+                std::fs::remove_file(&target).unwrap();
+            }
+            let mut events = Vec::new();
+            let result =
+                compress_local_files(&inputs, &link.to_string_lossy(), &mut |path, event| {
+                    events.push((path.to_owned(), event));
+                });
+            assert!(result.is_err());
+            assert_eq!(events, [(link.clone(), ArchiveEntryOutcome::Failed)]);
+            assert_eq!(std::fs::read_link(&link).unwrap(), target);
+            if dangling {
+                assert!(!target.try_exists().unwrap());
+            } else {
+                assert_eq!(std::fs::read(&target).unwrap(), b"previous");
+            }
+        }
     }
 
     #[cfg(windows)]

@@ -414,21 +414,36 @@ pub fn compress_local_files_audited(paths: &[String], archive_path: &Path) -> Re
         context.parent_id = audit.id().map(str::to_owned);
         context
     });
-    let mut completed = 0usize;
-    let mut skipped = 0usize;
-    let mut input_bytes = 0u64;
-    let mut failed_object = None;
+    // A completed entry only exists in the staged ZIP. Keep the original
+    // order, but defer child results until the destination has been claimed.
+    let mut entries = Vec::new();
     let result = compress_archive(
         paths,
         archive_path,
         // Another writer can claim the automatically selected name before publication.
         None,
         &mut |path, outcome| {
+            if child_context.is_some() {
+                entries.push((path.to_owned(), outcome));
+            }
+        },
+    );
+    let mut completed = 0usize;
+    let mut skipped = 0usize;
+    let mut input_bytes = 0u64;
+    let mut failed_object = None;
+    if let Some(context) = child_context {
+        for (path, outcome) in entries {
+            let mut detail = format!("{} → {}", path.display(), archive_path.display());
             let (audit_outcome, bytes) = match outcome {
-                ArchiveEntryOutcome::Completed(bytes) => {
+                ArchiveEntryOutcome::Completed(bytes) if result.is_ok() => {
                     completed += 1;
                     input_bytes = input_bytes.saturating_add(bytes);
                     (oxideterm_audit::AuditOutcome::Succeeded, Some(bytes))
+                }
+                ArchiveEntryOutcome::Completed(_) => {
+                    detail.push_str("; not_published");
+                    (oxideterm_audit::AuditOutcome::Unchanged, None)
                 }
                 ArchiveEntryOutcome::Skipped => {
                     skipped += 1;
@@ -439,22 +454,20 @@ pub fn compress_local_files_audited(paths: &[String], archive_path: &Path) -> Re
                     (oxideterm_audit::AuditOutcome::Failed, None)
                 }
             };
-            if let Some(context) = child_context.as_ref() {
-                context
-                    .operation(
-                        oxideterm_audit::AuditCategory::File,
-                        "file_archive_create",
-                        Some(&format!("{} → {}", path.display(), archive_path.display())),
-                    )
-                    .finish(
-                        audit_outcome,
-                        oxideterm_audit::AuditEvidence::Protocol,
-                        None,
-                        bytes,
-                    );
-            }
-        },
-    );
+            context
+                .operation(
+                    oxideterm_audit::AuditCategory::File,
+                    "file_archive_create",
+                    Some(&detail),
+                )
+                .finish(
+                    audit_outcome,
+                    oxideterm_audit::AuditEvidence::Protocol,
+                    None,
+                    bytes,
+                );
+        }
+    }
     let archive_bytes = result
         .as_ref()
         .ok()
@@ -537,4 +550,111 @@ pub fn extract_local_archive_audited(archive: &str, current_path: &str) -> Resul
         (completed > 0).then_some(written_bytes),
     );
     result
+}
+
+#[test]
+fn compression_audits_only_published_entries_as_successful() {
+    use oxideterm_audit::{
+        AuditCategory, AuditError, AuditKeyProvider, AuditOutcome, AuditPolicy, AuditQuery,
+        AuditService, AuditStore,
+    };
+    use zeroize::Zeroizing;
+
+    struct Keys;
+    impl AuditKeyProvider for Keys {
+        fn load(&self, _: &str) -> Result<Zeroizing<Vec<u8>>, AuditError> {
+            Ok(Zeroizing::new(vec![7; 32]))
+        }
+
+        fn create(&self, id: &str) -> Result<Zeroizing<Vec<u8>>, AuditError> {
+            self.load(id)
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let database = root.path().join("audit.db");
+    AuditStore::open(&database, &Keys)
+        .unwrap()
+        .set_policy(AuditPolicy {
+            enabled: true,
+            ..Default::default()
+        })
+        .unwrap();
+    let first = root.path().join("file.txt");
+    let missing = root.path().join("missing.txt");
+    let duplicate = root.path().join("other/file.txt");
+    std::fs::create_dir(root.path().join("other")).unwrap();
+    std::fs::write(&first, b"abc").unwrap();
+    std::fs::write(&duplicate, b"d").unwrap();
+    let inputs = [first, missing, duplicate].map(|p| p.to_string_lossy().into_owned());
+    let archive = root.path().join("out.zip");
+    {
+        let service = AuditService::with_key_provider(database.clone(), Keys).unwrap();
+        let context = AuditContext::new(service.client(), AuditSource::User);
+        AuditContext::with_sync_request(Some(&context), || {
+            // A duplicate name fails after the first entry has been staged.
+            assert!(compress_local_files_audited(&inputs, &archive).is_err());
+            assert!(!archive.exists());
+            compress_local_files_audited(&inputs[..2], &archive).unwrap();
+        });
+    }
+    let records = AuditStore::open(&database, &Keys)
+        .unwrap()
+        .query(&AuditQuery {
+            category: Some(AuditCategory::File),
+            latest_only: true,
+            limit: 20,
+            ..Default::default()
+        })
+        .unwrap()
+        .records;
+    for (outcome, completed, children) in [
+        (
+            AuditOutcome::Failed,
+            0,
+            vec![
+                (AuditOutcome::Unchanged, None, true),
+                (AuditOutcome::Unchanged, None, false),
+                (AuditOutcome::Failed, None, false),
+            ],
+        ),
+        (
+            AuditOutcome::Partial,
+            1,
+            vec![
+                (AuditOutcome::Succeeded, Some(3), false),
+                (AuditOutcome::Unchanged, None, false),
+            ],
+        ),
+    ] {
+        let parent = records
+            .iter()
+            .find(|r| {
+                r.details.operation.as_ref().is_some_and(|op| {
+                    op.parent_id.is_none()
+                        && op.action == "file_archive_create"
+                        && op.outcome == outcome
+                })
+            })
+            .unwrap();
+        let id = &parent.details.operation.as_ref().unwrap().id;
+        let detail = parent.details.detail.as_ref().unwrap();
+        assert!(detail.contains(&format!(
+            "completed_entries={completed}; skipped_entries=1;"
+        )));
+        let entries: Vec<_> = records
+            .iter()
+            .rev()
+            .filter_map(|r| {
+                let op = r.details.operation.as_ref()?;
+                let detail = r.details.detail.as_ref()?;
+                (op.parent_id.as_ref() == Some(id)).then_some((
+                    op.outcome,
+                    op.bytes,
+                    detail.ends_with("; not_published"),
+                ))
+            })
+            .collect();
+        assert_eq!(entries, children);
+    }
 }
