@@ -41,6 +41,36 @@ fn word_selection_covers_shell_tokens_urls_and_soft_wrapped_rows() {
             Some(((0, 5), (0, 28))),
         ),
         (
+            selection_snapshot("https://a.test/path."),
+            (0, 19),
+            Some(((0, 0), (0, 18))),
+        ),
+        (
+            selection_snapshot("[docs](https://a.test/path)."),
+            (0, 27),
+            Some(((0, 7), (0, 25))),
+        ),
+        (
+            selection_snapshot("https://example.org/O'Brien"),
+            (0, 24),
+            Some(((0, 0), (0, 26))),
+        ),
+        (
+            selection_snapshot("'https://example.org/O'Brien'."),
+            (0, 22),
+            Some(((0, 1), (0, 27))),
+        ),
+        (
+            selection_snapshot("https://example.org/?ids[]=1"),
+            (0, 27),
+            Some(((0, 0), (0, 27))),
+        ),
+        (
+            selection_snapshot("[a](https://a.test/?ids[]=1)[b](https://b.test)"),
+            (0, 24),
+            Some(((0, 4), (0, 26))),
+        ),
+        (
             selection_snapshot("[http://[::1]]"),
             (0, 10),
             Some(((0, 1), (0, 12))),
@@ -69,6 +99,11 @@ fn word_selection_covers_shell_tokens_urls_and_soft_wrapped_rows() {
             selection_snapshot("[a](https://a.test)[b](https://b.test)"),
             (0, 31),
             Some(((0, 23), (0, 36))),
+        ),
+        (
+            selection_snapshot("[a](https://a.test)[b](https://b.test)"),
+            (0, 20),
+            Some(((0, 20), (0, 20))),
         ),
         (
             selection_snapshot("echo $HOME --color=always"),

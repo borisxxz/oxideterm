@@ -46,6 +46,22 @@ fn link_detection_preserves_ranges_and_prefers_explicit_targets() {
             "https://example.com/docs",
         ),
         (
+            "https://example.org/O'Brien",
+            None,
+            TerminalLinkKind::Url,
+            0,
+            21,
+            "https://example.org/O",
+        ),
+        (
+            "https://example.org/?ids[]=1",
+            None,
+            TerminalLinkKind::Url,
+            0,
+            24,
+            "https://example.org/?ids",
+        ),
+        (
             "open http://[::1]:8080/",
             None,
             TerminalLinkKind::Url,

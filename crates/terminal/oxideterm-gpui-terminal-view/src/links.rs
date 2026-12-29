@@ -414,7 +414,7 @@ fn detect_url_ranges(
 ) -> Vec<TerminalLinkRange> {
     let text = line.text();
     let mut ranges = Vec::new();
-    for range in http_url_ranges(text) {
+    for range in http_url_ranges(text, |tail| tail.find(is_link_terminator)) {
         line.append_target(
             &mut ranges,
             (existing, 0),
@@ -426,7 +426,10 @@ fn detect_url_ranges(
     ranges
 }
 
-pub(crate) fn http_url_ranges(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+pub(crate) fn http_url_ranges(
+    text: &str,
+    find_end: fn(&str) -> Option<usize>,
+) -> impl Iterator<Item = Range<usize>> + '_ {
     let mut index = 0;
     std::iter::from_fn(move || {
         while let Some(offset) = text[index..].find("http") {
@@ -449,9 +452,7 @@ pub(crate) fn http_url_ranges(text: &str) -> impl Iterator<Item = Range<usize>> 
             {
                 tail = &host[end + 1..];
             }
-            index = tail
-                .find(is_link_terminator)
-                .map_or(text.len(), |n| text.len() - tail.len() + n);
+            index = find_end(tail).map_or(text.len(), |n| text.len() - tail.len() + n);
             let url = trim_url_end(&text[start..index]);
             if url.len() <= len {
                 continue;

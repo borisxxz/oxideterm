@@ -293,6 +293,25 @@ fn matching_opening_pair(ch: char) -> Option<char> {
     }
 }
 
+fn http_selection_end(tail: &str) -> Option<usize> {
+    // A selection may include punctuation in the path or query that ends a clickable link.
+    let mut in_path = false;
+    let mut brackets = 0;
+    let bytes = tail.as_bytes();
+    for (i, ch) in tail.char_indices() {
+        match ch {
+            '/' | '?' | '#' => in_path = true,
+            // A new Markdown label after a closed target belongs to the next link.
+            '[' if in_path && !tail[..i].ends_with(')') => brackets += 1,
+            ']' if brackets > 0 => brackets -= 1,
+            '\'' if in_path && bytes.get(i + 1).is_some_and(u8::is_ascii_alphanumeric) => {}
+            _ if crate::links::is_link_terminator(ch) => return Some(i),
+            _ => {}
+        }
+    }
+    None
+}
+
 fn url_selection_at_point(
     snapshot: &TerminalSnapshot,
     point: TerminalPoint,
@@ -316,17 +335,24 @@ fn url_selection_at_point(
 
     let candidate = text_for_logical_range(snapshot, start, end)?;
     let (prefix, _) = candidate.split_once("://")?;
+    // A click on stripped punctuation still belongs to the URL, never to a preceding label.
+    let selects = |range: &std::ops::Range<usize>| {
+        range.contains(&offset)
+            || (range.end <= offset
+                && crate::links::trim_url_end(&candidate[range.end..=offset]).is_empty())
+    };
     // Exclude Markdown labels and wrappers before balancing the URL's own delimiters.
     let skip = prefix.rfind(['(', '[']).map_or(0, |i| i + 1);
-    let range = if matches!(&prefix[skip..], "http" | "https") {
-        crate::links::http_url_ranges(&candidate).find(|range| range.contains(&offset))?
+    let range = if matches!(prefix[skip..].trim_start_matches('\''), "http" | "https") {
+        crate::links::http_url_ranges(&candidate, http_selection_end).find(selects)?
     } else {
         let url = crate::links::trim_url_end(&candidate[skip..]);
-        skip..skip + url.len()
+        let range = skip..skip + url.len();
+        if !selects(&range) {
+            return None;
+        }
+        range
     };
-    if !range.contains(&offset) {
-        return None;
-    }
     for _ in 0..range.start {
         start = next_logical_cell(snapshot, start)?;
     }
