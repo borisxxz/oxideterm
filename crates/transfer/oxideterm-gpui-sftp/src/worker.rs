@@ -1535,17 +1535,23 @@ impl SftpWorkspaceEntity {
                     *version = saved.version.clone();
                     *current_encoding = saved.encoding_used.clone();
                 }
-                if let Some(index) = self.remote_files.iter().position(|file| file.path == path) {
-                    self.remote_selected.invalidate_size();
-                    self.file_order[SftpPane::Remote as usize] = Default::default();
-                    let file = &mut Arc::make_mut(&mut self.remote_files)[index];
+                let pane = self.preview_pane.unwrap_or(SftpPane::Remote);
+                let (files, selected) = match pane {
+                    SftpPane::Local => (&mut self.local_files, &mut self.local_selected),
+                    SftpPane::Remote => (&mut self.remote_files, &mut self.remote_selected),
+                };
+                if let Some(index) = files.iter().position(|file| file.path == path) {
+                    // A shared listing may still belong to the cache or another pane.
+                    let file = &mut Arc::make_mut(files)[index];
                     if let Some(size) = saved.size {
                         file.size = size;
                         file.size_known = true;
                     }
                     file.modified = saved.mtime.map(|mtime| mtime as i64);
+                    selected.invalidate_size();
+                    self.file_order[pane as usize] = Default::default();
                 }
-                (true, true)
+                (true, pane == SftpPane::Remote)
             }
             Err(error) => {
                 let network_error = sftp_preview_editor_is_network_error(&error);

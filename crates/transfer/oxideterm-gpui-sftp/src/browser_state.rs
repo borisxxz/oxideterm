@@ -735,6 +735,67 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    #[gpui::test]
+    fn preview_save_reorders_only_the_edited_pane(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext;
+
+        for (edited, other) in [
+            (SftpPane::Remote, SftpPane::Local),
+            (SftpPane::Local, SftpPane::Remote),
+        ] {
+            let entity = cx.new(SftpWorkspaceEntity::new);
+            entity.update(cx, |state, cx| {
+                let files = Arc::new(vec![
+                    entry("a.txt", SftpFileType::File, 1, true),
+                    entry("b.txt", SftpFileType::File, 2, true),
+                    entry("c.log", SftpFileType::File, 4, true),
+                ]);
+                for pane in [edited, other] {
+                    state.replace_shared_files(pane, files.clone());
+                    state.toggle_sort(pane, SftpSortField::Size);
+                    state.select_all_files(pane);
+                }
+                state.local_filter = ".txt".into();
+                state.remote_filter = ".txt".into();
+                assert_eq!(state.selected_names(edited), ["a.txt", "b.txt"]);
+                // Prime both totals before saving. The hidden c.log remains selected.
+                let before = state.surface_render_snapshot();
+                assert_eq!(before.local.selected_size_bytes, Some(7));
+                assert_eq!(before.remote.selected_size_bytes, Some(7));
+
+                let generation = state.begin_remote_preview(edited, &files[0], None, cx);
+                state.active_pane = other;
+                let (changed, refresh_remote) = state.apply_preview_saved(
+                    generation,
+                    files[0].path.clone(),
+                    "abc".into(),
+                    Ok(SftpPreviewSaveResult {
+                        version: None,
+                        mtime: Some(100),
+                        size: Some(3),
+                        encoding_used: "UTF-8".into(),
+                        atomic_write: true,
+                    }),
+                    "",
+                    cx,
+                );
+                assert!(changed);
+                assert_eq!(refresh_remote, edited == SftpPane::Remote);
+                assert_eq!(state.selected_names(edited), ["b.txt", "a.txt"]);
+                assert_eq!(state.selected_names(other), ["a.txt", "b.txt"]);
+                let after = state.surface_render_snapshot();
+                let (saved, unchanged) = match edited {
+                    SftpPane::Local => (after.local, after.remote),
+                    SftpPane::Remote => (after.remote, after.local),
+                };
+                assert_eq!(saved.selected_size_bytes, Some(9));
+                assert_eq!(unchanged.selected_size_bytes, Some(7));
+                assert_eq!(files[0].size, 1);
+            });
+        }
+    }
+
     #[test]
     fn pane_counts_and_selected_size_excludes_directories_and_tracks_filtered_rows() {
         let files = vec![
