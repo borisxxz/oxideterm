@@ -1948,8 +1948,13 @@ fn full_damage() {
     assert!(term.damage.full);
     term.reset_damage();
 
-    // We shouldn't trigger fully damage when cursor gets update.
-    term.set_color(NamedColor::Cursor as usize, Rgb::default());
+    // Changing the cursor palette entry invalidates the display, but repeating it does not.
+    let cursor_index = NamedColor::Cursor as usize;
+    term.set_color(cursor_index, Rgb::default());
+    assert!(term.damage.full);
+    term.reset_damage();
+
+    term.set_color(cursor_index, Rgb::default());
     assert!(!term.damage.full);
 
     // However requesting terminal damage should mark terminal as fully damaged in `Insert`
